@@ -20,6 +20,20 @@ $env:PIP_CACHE_DIR = 'E:\hf_cache\pip'
 $env:TEMP = 'E:\temp'
 $env:TMP = 'E:\temp'
 
+if (-not $env:HF_TOKEN) {
+	$userToken = [Environment]::GetEnvironmentVariable('HF_TOKEN', 'User')
+	if ($userToken) {
+		$env:HF_TOKEN = $userToken
+	}
+}
+
+if ($env:HF_TOKEN) {
+	$env:HUGGING_FACE_HUB_TOKEN = $env:HF_TOKEN
+	Write-Host 'Using Hugging Face token from environment.'
+} else {
+	Write-Host 'No Hugging Face token found in the environment.'
+}
+
 Write-Host 'Starting image API...'
 Write-Host 'Health URL: http://127.0.0.1:8000/health'
 Write-Host ''

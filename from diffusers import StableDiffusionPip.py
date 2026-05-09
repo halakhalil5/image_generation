@@ -16,15 +16,23 @@ from pydantic import BaseModel
 import torch
 import uvicorn
 
+MODEL_ID = os.getenv("IMAGE_MODEL_ID")
+USE_TINY_FALLBACK = os.getenv("IMAGE_USE_TINY_FALLBACK", "0") == "1"
+
 if torch.cuda.is_available():
     device = "cuda"
     dtype = torch.float16
-    model_id = "runwayml/stable-diffusion-v1-5"
 else:
     device = "cpu"
     dtype = torch.float32
-    # Use a lightweight model on CPU-only machines to avoid out-of-memory failures.
+
+if MODEL_ID:
+    model_id = MODEL_ID
+elif USE_TINY_FALLBACK:
+    # Keep the lightweight model as an explicit opt-in fallback for constrained machines.
     model_id = "segmind/tiny-sd"
+else:
+    model_id = "runwayml/stable-diffusion-v1-5"
 
 pipe = StableDiffusionPipeline.from_pretrained(
     model_id,
@@ -40,9 +48,20 @@ pipe.requires_safety_checker = False
 
 if device == "cuda":
     pipe.enable_attention_slicing()
+else:
+    pipe.enable_attention_slicing()
+    pipe.enable_vae_slicing()
 
 # Diffusers schedulers keep mutable step state; protect the shared pipeline from concurrent use.
 PIPE_LOCK = Lock()
+
+QUALITY_SUFFIX = (
+    "photorealistic, highly detailed, sharp focus, natural lighting, centered subject, macro photography"
+)
+NEGATIVE_PROMPT = (
+    "abstract, blurry, low detail, distorted, deformed, duplicate subject, extra limbs, "
+    "cartoon, illustration, painting, watermark, text"
+)
 
 app = FastAPI(title="Stable Diffusion API")
 
@@ -51,8 +70,8 @@ class GenerateRequest(BaseModel):
     prompt: str
     num_inference_steps: int = 20
     guidance_scale: float = 7.5
-    width: int = 256
-    height: int = 256
+    width: int = 512
+    height: int = 512
 
 
 @app.get("/health")
@@ -65,6 +84,8 @@ def generate_image(payload: GenerateRequest):
     prompt = payload.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    conditioned_prompt = f"{prompt}, {QUALITY_SUFFIX}"
 
     if payload.num_inference_steps < 1 or payload.num_inference_steps > 100:
         raise HTTPException(status_code=400, detail="num_inference_steps must be between 1 and 100")
@@ -95,11 +116,12 @@ def generate_image(payload: GenerateRequest):
     try:
         with PIPE_LOCK:
             result = pipe(
-                prompt,
+                conditioned_prompt,
                 num_inference_steps=payload.num_inference_steps,
                 guidance_scale=payload.guidance_scale,
                 width=payload.width,
                 height=payload.height,
+                negative_prompt=NEGATIVE_PROMPT,
                 callback=progress_callback,
                 callback_steps=1,
             )
